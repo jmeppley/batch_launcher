@@ -30,6 +30,8 @@ version="batch_launcher 1.0.1"
 LOCAL='local'
 
 import argparse
+import bz2
+import gzip
 import sys, re, logging, os, tempfile, subprocess, shutil, traceback, datetime, shlex, time, fileinput, io, threading, queue
 from math import floor, ceil
 
@@ -54,10 +56,17 @@ def countBasesInFasta(fastaFile):
                 continue
             totalBases+=len(whiteSpaceRE.sub('',line))
 
+COMPRESSED_OPENERS = {'.gz': gzip.open, '.bz2': bz2.open}
+
+
+def isCompressedInput(filename):
+    return isinstance(filename, str) and os.path.splitext(filename)[1] in COMPRESSED_OPENERS
+
+
 urlRE=re.compile(r'[a-z]+\:\/\/')
 def openInputFile(infile, *args):
     """
-    return input stream. Allow for text, gzipped text, or standard input if None given.
+    return input stream. Allow for text, gzip or bzip2 compressed text, or standard input if None given.
     """
     if infile is None:
         logging.info("Reading input from STDIN")
@@ -67,14 +76,8 @@ def openInputFile(infile, *args):
         if urlRE.match(infile):
             from urllib.request import urlopen
             return urlopen(infile)
-        if len(infile)>3 and infile[-3:]=='.gz':
-            import gzip
-            return gzip.GzipFile(infile,'rb')
-        elif len(infile)>4 and infile[-4:]=='.bz2':
-            import bz2
-            return bz2.BZ2File(infile,'rb')
-        else:
-            return open(infile,'rt')
+        opener = COMPRESSED_OPENERS.get(os.path.splitext(infile)[1], open)
+        return opener(infile, 'rt')
     else:
         return infile
 
@@ -163,6 +166,14 @@ def getFileType(options, infile):
             logging.info('File looks like %s, using number of lines (%d) to split files' % (fileType.name, fileType.numLines))
     return fileType
 
+def getInputExtension(filename):
+    """Return the data extension underneath an optional compression suffix."""
+    stem, ext = os.path.splitext(filename)
+    if ext in COMPRESSED_OPENERS:
+        return os.path.splitext(stem)[1]
+    return ext
+
+
 def getTypeFromFileName(filename):
     """
     find the file's extension in the fileExtensionMap
@@ -170,7 +181,7 @@ def getTypeFromFileName(filename):
 
     If file not recognized, inform user how to set the pattern manually
     """
-    ext = os.path.splitext(filename)[1]
+    ext = getInputExtension(filename)
     fileType = fileExtensionMap.get(ext,None)
     if fileType is not None:
         return fileType
@@ -294,8 +305,8 @@ def fragmentInput(infile, options, frag_base):
     if options.chunk is None:
         if options.splits is None:
             options.splits=DEFAULT_SPLITS
-        if options.splits==1:
-            # Don't split if one fragment requested
+        # Compressed inputs must still pass through the text reader.
+        if options.splits == 1 and not isCompressedInput(infile):
             dont_fragment=True
         options.chunk=getSizePerChunk(infile, options.splits, fileType, splitOnSize=options.splitOnSize)
 
@@ -305,7 +316,7 @@ def fragmentInput(infile, options, frag_base):
                                                      options.splitOnSize)
         if options.fragBase is None:
             options.fragBase = 'chunk'
-        suffix = os.path.splitext(infile)[1]
+        suffix = getInputExtension(infile)
         if options.fragSuff is None:
             options.fragSuff = suffix
         num = count_existing_fragments(options.frag_dir, options.fragBase,
@@ -343,9 +354,14 @@ def get_resuable_fragment_dir(infile, chunk, splitOnSize):
     ge consitent place to put re-usable file fragments. Something like:
         # {dirname(infile)}/.batch_launcher/{basename(infile)}/chunk_size
     """
+    # Keep data.tsv.gz and data.tsv.bz2 in separate caches even though
+    # their decompressed fragments have the same extension.
+    basename = os.path.basename(infile)
+    if not isCompressedInput(infile):
+        basename = os.path.splitext(basename)[0]
     fdir = os.path.join(os.path.dirname(infile),
                         '.batch_launcher',
-                        os.path.splitext(os.path.basename(infile))[0],
+                        basename,
                         'chunk_{}{}'.format(chunk, 
                                             'size' if splitOnSize else ''))
     if not os.path.exists(fdir):

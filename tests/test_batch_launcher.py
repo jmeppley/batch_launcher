@@ -1,6 +1,9 @@
+import bz2
+import gzip
 import re
 from argparse import Namespace
 from io import StringIO
+from pathlib import Path
 
 import pytest
 
@@ -10,6 +13,38 @@ import batch_launcher
 def read_fragments(directory, base="fragment", suffix=".in"):
     fragment_paths = sorted(directory.glob(f"{base}*{suffix}"))
     return [path.read_text() for path in fragment_paths]
+
+
+@pytest.mark.parametrize("suffix", [".gz", ".bz2"])
+def test_guess_compressed_table_type(suffix):
+    assert batch_launcher.getTypeFromFileName("data.tsv" + suffix) is batch_launcher.TABLE
+
+
+@pytest.mark.parametrize("suffix, opener", [("", open), (".gz", gzip.open), (".bz2", bz2.open)])
+def test_fragment_table_as_text(tmp_path, suffix, opener):
+    path = str(tmp_path / ("data.tsv" + suffix))
+    with opener(path, "wt") as stream:
+        stream.write("id\tvalue\na\t1\nb\t2\n")
+
+    chunk = batch_launcher.getSizePerChunk(path, 2, batch_launcher.TABLE)
+    count = batch_launcher.fragmentInputBySize(
+        path, str(tmp_path), chunk, batch_launcher.TABLE, "fragment", splitOnSize=False,
+    )
+    assert count == 2
+    assert read_fragments(tmp_path) == ["id\tvalue\na\t1\n", "b\t2\n"]
+
+
+def test_keep_single_compressed_fragment_as_plain_text(tmp_path):
+    for suffix, opener in [(".gz", gzip.open), (".bz2", bz2.open)]:
+        path = str(tmp_path / ("data.tsv" + suffix))
+        content = "format\tvalue\n" + suffix + "\t1\n"
+        with opener(path, "wt") as stream:
+            stream.write(content)
+
+        options = batch_launcher.set_up_cmd_parser().parse_args(["-K", "-N", "1"])
+        assert batch_launcher.fragmentInput(path, options, "chunk") == 1
+        assert options.fragSuff == ".tsv"
+        assert read_fragments(Path(options.frag_dir), "chunk", ".tsv") == [content]
 
 
 def test_fasta_record_sizer_counts_sequence_bases_only():
