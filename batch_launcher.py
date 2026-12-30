@@ -350,20 +350,13 @@ def fragmentInput(infile, options, frag_base):
                                    suffix=options.fragSuff)
 
 def get_resuable_fragment_dir(infile, chunk, splitOnSize):
-    """
-    ge consitent place to put re-usable file fragments. Something like:
-        # {dirname(infile)}/.batch_launcher/{basename(infile)}/chunk_size
-    """
-    # Keep data.tsv.gz and data.tsv.bz2 in separate caches even though
-    # their decompressed fragments have the same extension.
-    basename = os.path.basename(infile)
-    if not isCompressedInput(infile):
-        basename = os.path.splitext(basename)[0]
+    """Keep reusable fragments separate for each complete input filename."""
+    # Old chunk_* directories can contain fragments from a different input
+    # because plain filenames used to lose their final extension.
     fdir = os.path.join(os.path.dirname(infile),
                         '.batch_launcher',
-                        basename,
-                        'chunk_{}{}'.format(chunk, 
-                                            'size' if splitOnSize else ''))
+                        os.path.basename(infile),
+                        'v2_chunk_{}{}'.format(chunk, 'size' if splitOnSize else ''))
     if not os.path.exists(fdir):
         os.makedirs(fdir)
     elif not os.path.isdir:

@@ -47,6 +47,39 @@ def test_keep_single_compressed_fragment_as_plain_text(tmp_path):
         assert read_fragments(Path(options.frag_dir), "chunk", ".tsv") == [content]
 
 
+@pytest.mark.parametrize("suffix, opener", [(".gz", gzip.open), (".bz2", bz2.open)])
+@pytest.mark.parametrize("plain_first", [False, True])
+def test_retained_fragments_do_not_cross_inputs(tmp_path, suffix, opener, plain_first):
+    compressed = tmp_path / ("data.tsv" + suffix)
+    plain = tmp_path / (compressed.name + ".tsv")
+    with opener(compressed, "wt") as stream:
+        stream.write("compressed\t1\n")
+    plain.write_text("plain\t2\n")
+
+    inputs = [(compressed, "compressed\t1\n"), (plain, "plain\t2\n")]
+    if plain_first:
+        inputs.reverse()
+    # Revisit both inputs after the caches have been populated.
+    for path, expected in inputs * 2:
+        options = batch_launcher.set_up_cmd_parser().parse_args(["-K", "-C", "1"])
+        assert batch_launcher.fragmentInput(str(path), options, "chunk") == 1
+        assert read_fragments(Path(options.frag_dir), "chunk", ".tsv") == [expected]
+
+
+def test_ignore_ambiguous_legacy_cache(tmp_path):
+    path = tmp_path / "data.tsv.gz"
+    with gzip.open(path, "wt") as stream:
+        stream.write("compressed\t1\n")
+    # The old cache key also belonged to the plain file data.tsv.gz.tsv.
+    legacy = tmp_path / ".batch_launcher" / path.name / "chunk_1"
+    legacy.mkdir(parents=True)
+    (legacy / "chunk00001.tsv").write_text("plain\t2\n")
+
+    options = batch_launcher.set_up_cmd_parser().parse_args(["-K", "-C", "1"])
+    assert batch_launcher.fragmentInput(str(path), options, "chunk") == 1
+    assert read_fragments(Path(options.frag_dir), "chunk", ".tsv") == ["compressed\t1\n"]
+
+
 def test_fasta_record_sizer_counts_sequence_bases_only():
     record = [">read-1\n", " AC \n", "GT\n"]
 
